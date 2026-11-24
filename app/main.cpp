@@ -976,9 +976,16 @@ int main(int argc, char *argv[])
 #endif
 
     // This is necessary to show our icon correctly on Wayland
-    app.setDesktopFileName("com.moonlight_stream.Moonlight");
-    qputenv("SDL_VIDEO_WAYLAND_WMCLASS", "com.moonlight_stream.Moonlight");
-    qputenv("SDL_VIDEO_X11_WMCLASS", "com.moonlight_stream.Moonlight");
+    const bool directStream = commandLineParserResult == GlobalCommandLineParser::StreamRequested &&
+                              qEnvironmentVariableIntValue("HESTIA_DIRECT_STREAM") == 1;
+    QByteArray desktopId = directStream ? qgetenv("HESTIA_APP_ID") : QByteArray();
+    if (desktopId.isEmpty()) {
+        desktopId = "com.moonlight_stream.Moonlight";
+    }
+    app.setDesktopFileName(QString::fromUtf8(desktopId));
+    qputenv("SDL_VIDEO_WAYLAND_WMCLASS", desktopId);
+    qputenv("SDL_VIDEO_X11_WMCLASS", desktopId);
+    qputenv("SDL_APP_ID", desktopId);
 
     // Register our C++ types for QML
     qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");
@@ -1084,6 +1091,8 @@ int main(int argc, char *argv[])
 
     if (hasGUI) {
         engine.rootContext()->setContextProperty("initialView", initialView);
+        engine.rootContext()->setContextProperty("directStream", directStream);
+        engine.rootContext()->setContextProperty("directWindowTitle", qEnvironmentVariable("HESTIA_WINDOW_TITLE"));
         engine.rootContext()->setContextProperty("runConfigChecks", commandLineParserResult == GlobalCommandLineParser::NormalStartRequested);
 
         // Load the main.qml file

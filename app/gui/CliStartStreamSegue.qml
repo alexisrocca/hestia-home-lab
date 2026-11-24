@@ -24,12 +24,16 @@ Item {
 
     function onLaunchFailed(message) {
         errorDialog.text = message
+        if (directStream)
+            window.show()
         errorDialog.open()
         console.error(message)
     }
 
     function onAppQuitRequired(appName) {
         quitAppDialog.appName = appName
+        if (directStream)
+            window.show()
         quitAppDialog.open()
     }
 

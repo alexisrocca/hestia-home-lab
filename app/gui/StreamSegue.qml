@@ -56,7 +56,8 @@ Item {
         stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
 
         // Show the Qt window again to show quit segue
-        window.visible = true
+        if (!directStream)
+            window.visible = true
     }
 
     function sessionFinished(portTestResult)
@@ -198,7 +199,8 @@ Item {
                 yOffset = toast.y + toast.padding + toast.height
 
                 // Allow an extra 500 ms for the tooltip's fade-out animation to finish
-                startSessionTimer.interval = toast.timeout + 500;
+                if (!directStream)
+                    startSessionTimer.interval = toast.timeout + 500;
             }
 
             // Start the timer to wait for toasts (or start the session immediately)

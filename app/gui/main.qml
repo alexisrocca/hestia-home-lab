@@ -21,6 +21,7 @@ ApplicationWindow {
     id: window
     width: 1280
     height: 600
+    title: directStream && directWindowTitle ? directWindowTitle : Qt.application.name
 
     // This function runs prior to creation of the initial StackView item
     function doEarlyInit() {
@@ -36,6 +37,9 @@ ApplicationWindow {
 
     Component.onCompleted: {
         // Show the window according to the user's preferences
+        if (directStream)
+            return
+
         if (SystemProperties.hasDesktopEnvironment) {
             if (StreamingPreferences.uiDisplayMode == StreamingPreferences.UI_MAXIMIZED) {
                 window.showMaximized()

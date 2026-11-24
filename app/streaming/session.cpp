@@ -43,6 +43,8 @@
 #include <QCursor>
 #include <QJsonObject>
 #include <QScreen>
+#include <QProcess>
+#include <QFile>
 #include <QtMath>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -560,6 +562,7 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_VideoDecoder(nullptr),
       m_DecoderLock(SDL_CreateMutex()),
       m_AudioMuted(false),
+      m_StartupAudioMuted(!qEnvironmentVariableIsEmpty("HESTIA_LOADING_MARKER")),
       m_QtWindow(nullptr),
       m_UnexpectedTermination(true), // Failure prior to streaming is unexpected
       m_InputHandler(nullptr),
@@ -603,7 +606,8 @@ QJsonObject Session::buildHestiaSessionPrepareRequest() const
 
     const HestiaFeatures& features = m_Computer->hestiaCapabilities.features;
     const bool hdrEnabled = m_Preferences->enableHdr && features.hdrModeControl;
-    const QString launchMode = features.gamescopeSession &&
+    const QString launchMode = !qEnvironmentVariableIntValue("HESTIA_FORCE_NORMAL") &&
+                                       features.gamescopeSession &&
                                        m_Preferences->hestiaLaunchMode == StreamingPreferences::HLM_GAMESCOPE ?
                                    "gamescope" : "normal";
     QString codec = "h264";
@@ -1916,6 +1920,64 @@ void Session::exec()
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     QCoreApplication::sendPostedEvents();
 
+    QString loadingMarker = qEnvironmentVariable("HESTIA_LOADING_MARKER");
+    const QString readinessCheck = qEnvironmentVariable("HESTIA_GAME_READY_CHECK");
+    if (!readinessCheck.isEmpty()) {
+        qInfo() << "Waiting for game window before showing stream";
+        QProcess checker;
+        checker.start(readinessCheck, QStringList{m_App.name});
+        bool interrupted = false;
+        while (checker.state() != QProcess::NotRunning) {
+            checker.waitForFinished(100);
+            while (checker.canReadLine()) {
+                const QByteArray status = checker.readLine().trimmed();
+                if (status == "launcher-login") {
+                    qInfo() << "Launcher sign-in required";
+                } else if (status == "shader-processing") {
+                    qInfo() << "Steam is processing the game shaders";
+                }
+            }
+            if (m_VideoCallbacks.capabilities & CAPABILITY_PULL_RENDERER) {
+                VIDEO_FRAME_HANDLE frame;
+                PDECODE_UNIT decodeUnit;
+                while (LiPollNextVideoFrame(&frame, &decodeUnit)) {
+                    LiCompleteVideoFrame(frame, DR_OK);
+                }
+            }
+            SDL_Event quitEvent;
+            if (SDL_PeepEvents(&quitEvent, 1, SDL_GETEVENT, SDL_QUIT, SDL_QUIT) > 0) {
+                interrupted = true;
+                checker.kill();
+                checker.waitForFinished();
+                break;
+            }
+        }
+
+        if (interrupted || checker.error() == QProcess::FailedToStart ||
+                checker.exitStatus() != QProcess::NormalExit || checker.exitCode() != 0) {
+            if (!interrupted) {
+                qWarning() << "Game window readiness check failed:" << checker.readAllStandardError();
+                emit displayLaunchError(QStringLiteral("No apareció la ventana de %1 en el Home Lab.").arg(m_App.name));
+            }
+            delete m_InputHandler;
+            m_InputHandler = nullptr;
+            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+            QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
+            return;
+        }
+
+        qInfo() << "Game window ready, showing stream:" << m_App.name;
+    }
+
+    QProcess gameWatcher;
+    const bool watchWow = !readinessCheck.isEmpty() && m_App.name == QStringLiteral("WoW Forever");
+    const bool watchSteam = !readinessCheck.isEmpty() && m_App.name == QStringLiteral("Juegos") &&
+                            !qEnvironmentVariableIsEmpty("HESTIA_GAME_TARGET");
+    if (watchWow || watchSteam) {
+        gameWatcher.start(readinessCheck, QStringList{watchSteam ? QStringLiteral("--watch-steam") :
+                                                                   QStringLiteral("--watch-wow")});
+    }
+
     int x, y, width, height;
     getWindowDimensions(x, y, width, height);
 
@@ -1967,6 +2029,11 @@ void Session::exec()
 #else
     std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();
 #endif
+
+    if (qEnvironmentVariableIntValue("HESTIA_DIRECT_STREAM") == 1) {
+        const QString directTitle = qEnvironmentVariable("HESTIA_WINDOW_TITLE");
+        windowName = (directTitle.isEmpty() ? m_App.name : directTitle).toStdString();
+    }
 
     m_Window = SDL_CreateWindow(windowName.c_str(),
                                 x,
@@ -2085,7 +2152,22 @@ void Session::exec()
     // Hijack this thread to be the SDL main thread. We have to do this
     // because we want to suspend all Qt processing until the stream is over.
     SDL_Event event;
+    Uint32 lastGamePoll = SDL_GetTicks();
     for (;;) {
+        if ((watchWow || watchSteam) && SDL_GetTicks() - lastGamePoll >= 250) {
+            lastGamePoll = SDL_GetTicks();
+            gameWatcher.waitForFinished(0);
+            gameWatcher.readAllStandardOutput();
+            if (gameWatcher.state() == QProcess::NotRunning) {
+                if (gameWatcher.error() == QProcess::FailedToStart ||
+                        gameWatcher.exitStatus() != QProcess::NormalExit || gameWatcher.exitCode() != 0) {
+                    qWarning() << "Game watcher disconnected:" << gameWatcher.readAllStandardError();
+                } else {
+                    qInfo() << "Game exited, closing stream";
+                }
+                goto DispatchDeferredCleanup;
+            }
+        }
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
         // SDL 2.0.18 has a proper wait event implementation that uses platform
         // support to block on events rather than polling on Windows, macOS, X11,
@@ -2364,6 +2446,16 @@ void Session::exec()
             // of recreating our decoder at the time the HDR transition happens.
             m_VideoDecoder->setHdrMode(LiGetCurrentHostDisplayHdrMode());
 
+            if (!loadingMarker.isEmpty()) {
+                QFile marker(loadingMarker);
+                if (marker.open(QIODevice::WriteOnly)) {
+                    marker.close();
+                    loadingMarker.clear();
+                    m_StartupAudioMuted = false;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Game renderer ready, startup audio unmuted");
+                }
+            }
+
             // After a window resize, we need to reset the pointer lock region
             m_InputHandler->updatePointerRegionLock();
 
@@ -2433,6 +2525,11 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+    if (gameWatcher.state() != QProcess::NotRunning) {
+        gameWatcher.kill();
+        gameWatcher.waitForFinished();
+    }
+
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
 
