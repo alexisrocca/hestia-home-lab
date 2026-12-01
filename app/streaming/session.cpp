@@ -787,6 +787,27 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_StreamConfig.fps = m_Preferences->fps;
     m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
 
+    // Hestia: with HESTIA_FPS_FROM_DISPLAY=1 the stream runs at the refresh
+    // rate of the display the window is about to open on (the one chosen
+    // above). A stream at another rate judders even without dropped frames:
+    // 60 FPS on a 100 Hz display shows frames for 2, 2, 1... refreshes.
+    if (qEnvironmentVariableIntValue("HESTIA_FPS_FROM_DISPLAY") == 1) {
+        int displayIndex = SDL_WINDOWPOS_ISCENTERED(x) ? (x & 0xFFFF) : 0;
+        SDL_DisplayMode displayMode;
+        if (SDL_GetCurrentDisplayMode(displayIndex, &displayMode) == 0 &&
+                displayMode.refresh_rate >= 30 && displayMode.refresh_rate <= 240) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Stream FPS from display %d: %d Hz (requested %d)",
+                        displayIndex, displayMode.refresh_rate, m_StreamConfig.fps);
+            m_StreamConfig.fps = displayMode.refresh_rate;
+        }
+        else {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "Could not read the refresh rate of display %d; keeping %d FPS",
+                        displayIndex, m_StreamConfig.fps);
+        }
+    }
+
 #ifndef STEAM_LINK
     // Opt-in to all encryption features if we detect that the platform
     // has AES cryptography acceleration instructions and more than 2 cores.
