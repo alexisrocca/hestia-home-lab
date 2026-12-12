@@ -18,4 +18,4 @@ can be selected by their application name. Shared session profiles may
 use an external readiness executable configured in Cartuchos.
 
 Source: https://github.com/alexisrocca/hestia-home-lab
-Cartuchos Home Lab: https://github.com/alexisrocca/cartuchos-home-lab
+Cartuchos: https://github.com/alexisrocca/cartuchos
